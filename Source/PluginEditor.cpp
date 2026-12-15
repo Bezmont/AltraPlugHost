@@ -10,6 +10,8 @@ namespace
     constexpr int toolbarHeight = 34;
     constexpr int minimumWidth = 260;        // the toolbar's buttons need this much
     constexpr int messageWidth = 560, messageHeight = 240;
+    constexpr int messageWithNoteHeight = 330; // room for the catalog note and the link
+    constexpr auto plugBrowserUrl = "https://jezric.com/software/";
     constexpr int browserWidth = 960, browserHeight = 660;
     constexpr int swatchSize = 14;       // the track colour, a square at the toolbar's left
     constexpr int restoreWidth = 80;
@@ -105,6 +107,15 @@ WrapperEditor::WrapperEditor (WrapperProcessor& p)
     messageLabel.setJustificationType (juce::Justification::centred);
     messageLabel.setFont (juce::FontOptions (16.0f));
 
+    catalogNoteLabel.setJustificationType (juce::Justification::centred);
+    catalogNoteLabel.setFont (juce::FontOptions (13.0f));
+    catalogNoteLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+
+    plugBrowserLink.setButtonText ("Get PlugBrowser: jezric.com/software");
+    plugBrowserLink.setURL (juce::URL (plugBrowserUrl));
+    plugBrowserLink.setFont (juce::FontOptions (14.0f), false);
+    plugBrowserLink.setTooltip (plugBrowserUrl);
+
     for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &browseButton, &collapseTopButton,
                                                              &collapseBottomButton, &collapseFloatButton,
                                                              &menuButton, &slot })
@@ -114,6 +125,8 @@ WrapperEditor::WrapperEditor (WrapperProcessor& p)
 
     slot.addChildComponent (messageLabel);
     slot.addChildComponent (messageButton);
+    slot.addChildComponent (catalogNoteLabel);
+    slot.addChildComponent (plugBrowserLink);
     slot.onChildResized = [this] { fitToHostedEditor(); };
 
     constexpr auto pi = juce::MathConstants<float>::pi;
@@ -150,9 +163,11 @@ WrapperEditor::WrapperEditor (WrapperProcessor& p)
 
     setSize (messageWidth, messageHeight);
 
-    // Nothing loaded yet: go straight to picking one, if PlugBrowser's catalog is there.
-    if (! processor.isPluginLoaded() && processor.getMissingPluginName().isEmpty())
-        if (auto catalog = PluginCatalog::load())
+    // Nothing loaded yet: go straight to picking one, if PlugBrowser's catalog is there. If it
+    // isn't, the message says why.
+    if (! processor.isPluginLoaded())
+        if (auto catalog = PluginCatalog::load (PluginCatalog::getDefaultFile(), &catalogProblem);
+            catalog.has_value() && processor.getMissingPluginName().isEmpty())
         {
             openBrowser (std::move (*catalog));
             return;
@@ -350,9 +365,18 @@ void WrapperEditor::resized()
     if (browser != nullptr)
         browser->setBounds (slot.getLocalBounds().reduced (10));
 
-    auto messageArea = slot.getLocalBounds().withSizeKeepingCentre (std::min (slot.getWidth() - 20, 480), 90);
+    const auto withNote = catalogNoteLabel.isVisible();
+    auto messageArea = slot.getLocalBounds().withSizeKeepingCentre (std::min (slot.getWidth() - 20, 500),
+                                                                    withNote ? 186 : 90);
     messageLabel.setBounds (messageArea.removeFromTop (50));
-    messageButton.setBounds (messageArea.withSizeKeepingCentre (160, 30));
+    messageButton.setBounds (messageArea.removeFromTop (30).withSizeKeepingCentre (160, 30));
+
+    if (withNote)
+    {
+        messageArea.removeFromTop (12);
+        catalogNoteLabel.setBounds (messageArea.removeFromTop (70));
+        plugBrowserLink.setBounds (messageArea.removeFromTop (24).withSizeKeepingCentre (280, 24));
+    }
 
     // A docked editor narrower than the toolbar is centred.
     if (processor.isHostedEditorDocked())
@@ -430,8 +454,7 @@ void WrapperEditor::refresh()
         // The hosted editor waits in the hidden window, exactly as when this window is closed.
         browser.reset();
         processor.parkHostedEditor();
-        messageLabel.setVisible (false);
-        messageButton.setVisible (false);
+        hideMessage();
 
         const auto width = getCollapsedWidth();
 
@@ -474,31 +497,43 @@ void WrapperEditor::refresh()
         }
 
         processor.dockHostedEditor (slot);
-        messageLabel.setVisible (false);
-        messageButton.setVisible (false);
+        hideMessage();
         fitToHostedEditor();
         return;
     }
 
     processor.parkHostedEditor();
 
+    const auto note = catalogProblem.isEmpty() ? juce::String()
+                                               : catalogProblem + "\nWithout it, plugins are picked from a folder list.";
+
     if (missing.isNotEmpty())
         showMessage ("Couldn't load " + missing + ".\nIts settings are kept until you load another plugin.",
-                     "Change plugin...", [this] { startLoading(); });
+                     "Change plugin...", [this] { startLoading(); }, note);
     else
-        showMessage ("No plugin loaded.", "Load plugin...", [this] { startLoading(); });
+        showMessage ("No plugin loaded.", "Load plugin...", [this] { startLoading(); }, note);
 
-    setSize (messageWidth, messageHeight);
+    setSize (messageWidth, note.isEmpty() ? messageHeight : messageWithNoteHeight);
 }
 
-void WrapperEditor::showMessage (const juce::String& text, const juce::String& buttonText, std::function<void()> action)
+void WrapperEditor::showMessage (const juce::String& text, const juce::String& buttonText, std::function<void()> action,
+                                 const juce::String& catalogNote)
 {
     messageLabel.setText (text, juce::dontSendNotification);
     messageLabel.setVisible (true);
     messageButton.setButtonText (buttonText);
     messageButton.onClick = std::move (action);
     messageButton.setVisible (buttonText.isNotEmpty());
+    catalogNoteLabel.setText (catalogNote, juce::dontSendNotification);
+    catalogNoteLabel.setVisible (catalogNote.isNotEmpty());
+    plugBrowserLink.setVisible (catalogNote.isNotEmpty());
     resized();
+}
+
+void WrapperEditor::hideMessage()
+{
+    for (auto* c : std::initializer_list<juce::Component*> { &messageLabel, &messageButton, &catalogNoteLabel, &plugBrowserLink })
+        c->setVisible (false);
 }
 
 void WrapperEditor::fitToHostedEditor()
@@ -551,10 +586,17 @@ void WrapperEditor::runBusy (const juce::String& message, std::function<void()> 
 void WrapperEditor::startLoading()
 {
     // PlugBrowser's catalog gives a screenshot browser; without it, fall back to the folder list.
-    if (auto catalog = PluginCatalog::load())
+    catalogProblem = {};
+
+    if (auto catalog = PluginCatalog::load (PluginCatalog::getDefaultFile(), &catalogProblem))
+    {
         openBrowser (std::move (*catalog));
+    }
     else
+    {
+        refresh(); // the message now says why
         showLoadMenu();
+    }
 }
 
 void WrapperEditor::openBrowser (PluginCatalog catalog)
@@ -567,8 +609,7 @@ void WrapperEditor::openBrowser (PluginCatalog catalog)
 
     // The browser takes the space; the hosted editor waits in the hidden window meanwhile.
     processor.parkHostedEditor();
-    messageLabel.setVisible (false);
-    messageButton.setVisible (false);
+    hideMessage();
 
     browser = std::make_unique<PluginBrowser> (std::move (catalog), preferInstruments);
 

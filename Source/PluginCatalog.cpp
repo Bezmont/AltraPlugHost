@@ -30,22 +30,32 @@ namespace
     }
 }
 
-std::optional<PluginCatalog> PluginCatalog::load (const juce::File& file)
+std::optional<PluginCatalog> PluginCatalog::load (const juce::File& file, juce::String* whyNot)
 {
-    if (! file.existsAsFile())
+    const auto fail = [&] (const juce::String& reason) -> std::optional<PluginCatalog>
+    {
+        if (whyNot != nullptr)
+            *whyNot = reason;
+
         return std::nullopt;
+    };
+
+    if (! file.existsAsFile())
+        return fail ("No PlugBrowser catalog found at " + file.getFullPathName() + ".");
 
     const auto root = juce::JSON::parse (file);
 
     // A file that is half-written, from someone else, or from a newer incompatible format: ignore it.
-    if (getString (root, "format") != "PlugBrowser.CatalogExport"
-        || (int) root.getProperty ("version", 0) != supportedVersion)
-        return std::nullopt;
-
     const auto* plugins = root["plugins"].getArray();
 
-    if (plugins == nullptr)
-        return std::nullopt;
+    if (getString (root, "format") != "PlugBrowser.CatalogExport" || plugins == nullptr)
+        return fail ("PlugBrowser's catalog couldn't be read: " + file.getFullPathName()
+                     + ". Running a scan in PlugBrowser writes it again.");
+
+    if (const auto version = (int) root.getProperty ("version", 0); version != supportedVersion)
+        return fail ("PlugBrowser's catalog is format version " + juce::String (version)
+                     + ", and this AltraPlugHost reads version " + juce::String (supportedVersion)
+                     + ". Updating both to their latest versions should fix it.");
 
     PluginCatalog catalog;
     catalog.generator = getString (root, "generator");

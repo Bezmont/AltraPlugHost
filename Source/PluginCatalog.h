@@ -34,8 +34,10 @@ public:
     static juce::File getDefaultFile();
 
     /** Reads the export. Returns nullopt if it's missing, unreadable or a version we don't
-        support; we then fall back to listing the VST3 folders ourselves. */
-    static std::optional<PluginCatalog> load (const juce::File& file = getDefaultFile());
+        support; we then fall back to listing the VST3 folders ourselves. `whyNot`, if given,
+        then gets a sentence saying which, for the user. */
+    static std::optional<PluginCatalog> load (const juce::File& file = getDefaultFile(),
+                                              juce::String* whyNot = nullptr);
 
     const std::vector<CatalogEntry>& getEntries() const noexcept   { return entries; }
     juce::Time getGeneratedTime() const noexcept                   { return generated; }

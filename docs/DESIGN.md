@@ -176,7 +176,9 @@ AltraPlugHost only reads what it exports.
   - Thumbnails are decoded on the message thread in small slices (about 8 ms per tick), because
     JUCE 9 images may be GPU-backed on Windows. They're freed when the browser closes.
 - **Fallback:** without a readable export (missing, or a format version we don't support), "Load
-  plugin…" shows the old menu listing the standard VST3 folders.
+  plugin…" shows the old menu listing the standard VST3 folders. The empty window then says why
+  the catalog wasn't used (`PluginCatalog::load`'s `whyNot`) and links to
+  https://jezric.com/software/ to get PlugBrowser.
 
 ## Open issue: Live hung on exit (2026-11-19)
 

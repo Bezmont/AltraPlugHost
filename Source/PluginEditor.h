@@ -55,7 +55,11 @@ private:
     void refresh();
     void fitToHostedEditor();
     void runBusy (const juce::String& message, std::function<void()> work);
-    void showMessage (const juce::String& text, const juce::String& buttonText, std::function<void()> action);
+    /** Shows a message in the slot, with an optional button and, smaller below it, an optional
+        note about PlugBrowser's catalog with the link to get PlugBrowser. */
+    void showMessage (const juce::String& text, const juce::String& buttonText, std::function<void()> action,
+                      const juce::String& catalogNote = {});
+    void hideMessage();
 
     void startLoading();
     void openBrowser (PluginCatalog);
@@ -87,8 +91,10 @@ private:
                       closeBarButton       { "Close",              juce::Colours::grey,      juce::Colours::white, juce::Colours::lightgrey };
 
     DockSlot slot;
-    juce::Label messageLabel;
+    juce::Label messageLabel, catalogNoteLabel;
     juce::TextButton messageButton;
+    juce::HyperlinkButton plugBrowserLink;
+    juce::String catalogProblem; // why PlugBrowser's catalog wasn't used, the last time we tried
     std::unique_ptr<PluginBrowser> browser;
 
     // JUCE's VST3 wrapper destroys our native window *before* deleting this editor, and Windows
