@@ -78,7 +78,7 @@ Live
 
 ## Wrapper responsibilities (pass-through to Live)
 
-- Audio and MIDI pass-through. Multiple buses and sidechain later.
+- Audio and MIDI pass-through, 16 stereo outputs and a sidechain (see "Buses" below).
 - Report the hosted plugin's latency to Live (`setLatencySamples`) so Live can compensate.
 - Save and restore the hosted plugin's state through `getStateInformation` and
   `setStateInformation`: plugin description plus the hosted plugin's state blob.
@@ -534,6 +534,36 @@ bottom row, left: floating bar with remembered position), and a burger menu whos
 "Slim collapsed bar". Unload, the snap drop-down and the Slim checkbox are gone. The snap position
 is now chosen per collapse by the button used (`WrapperProcessor::collapseMode`), so the global
 snap setting file is gone too. Collapsed bar: swatch, name, Restore, close. Minimum width 260.
+
+## Buses (2026-12-12; outputs work in Live 2026-12-13, sidechain not yet tested)
+
+Both variants declare 16 stereo output buses ("Out 1-2" to "Out 31-32", all active by default)
+and one stereo sidechain input. The FX variant also has its main stereo input, so the sidechain
+is input bus 1; the Instrument variant's only input bus is the sidechain, and
+`getVST3ClientExtensions()` marks it kAux, not kMain. (JUCE marks every output bus of a synth
+kMain, which is how multi-out instruments look to VST3 hosts.)
+
+The bus count is fixed: Live reads it when the device is inserted, and routings in saved Sets
+point at it. Don't change it lightly.
+
+Mapping onto the hosted plug-in (`configureBuses`, done before the swap, while it's inactive):
+
+- Output bus n goes to our output bus n, for n < 16. Each is set to stereo if the plug-in accepts
+  it, else to its default layout. Mono buses are spread to both sides; hosted buses past the
+  16th are dropped, and our buses with no match are silent.
+- The hosted sidechain is guessed, because JUCE doesn't expose VST3 bus types: input bus 1 if
+  it has two or more, else input bus 0 if it's an instrument. The FX variant's main input goes
+  to hosted input bus 0 unless that's the sidechain.
+- The layout is built one bus at a time with `checkBusesLayoutSupported`, so a refused bus
+  doesn't cost the others.
+
+Tested in Live: other tracks' "Audio From" lists outputs 3-4 to 31-32. Outputs 1-2 aren't
+listed: Live always gives a plug-in's main output to its own track, as with native multi-out
+instruments. Other tracks take it by choosing the AltraPlugHost track itself, "Pre FX". If that's
+not enough, add a 17th bus carrying a copy of 1-2 (before Sets rely on the routings).
+
+Still to check: sidechain routing for both variants; Sets saved with the older stereo-only build
+still load.
 
 ## Multi-channel MIDI (receivers)
 

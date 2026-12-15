@@ -12,16 +12,64 @@ namespace
     constexpr auto windowTag      = "Window";
 
     std::atomic<int> liveInstances { 0 };
+
+    // Our buses. Fixed: hosts read them when the device is inserted, and saved routings refer
+    // to them, so don't change them lightly.
+    constexpr int numOutputPairs = 16;
+    constexpr int sidechainBus = ALTRA_IS_INSTRUMENT ? 0 : 1; // input bus index
+
+    bool isMonoOrStereo (const juce::AudioChannelSet& set)
+    {
+        return set == juce::AudioChannelSet::mono() || set == juce::AudioChannelSet::stereo();
+    }
+
+    /** Copies one bus into another: mono is spread to both sides, stereo into mono is averaged,
+        and destination channels with no source are cleared. */
+    void copyBus (const juce::AudioBuffer<float>& source, juce::AudioBuffer<float>& dest)
+    {
+        const auto numSamples = dest.getNumSamples();
+        const auto sourceChannels = source.getNumChannels();
+        const auto destChannels = dest.getNumChannels();
+
+        if (destChannels == 1 && sourceChannels >= 2)
+        {
+            dest.copyFrom (0, 0, source, 0, 0, numSamples);
+            dest.addFrom  (0, 0, source, 1, 0, numSamples);
+            dest.applyGain (0, 0, numSamples, 0.5f);
+            return;
+        }
+
+        for (int ch = 0; ch < destChannels; ++ch)
+        {
+            if (ch < sourceChannels)
+                dest.copyFrom (ch, 0, source, ch, 0, numSamples);
+            else if (sourceChannels == 1)
+                dest.copyFrom (ch, 0, source, 0, 0, numSamples);
+            else
+                dest.clear (ch, 0, numSamples);
+        }
+    }
 }
 
 juce::AudioProcessor::BusesProperties WrapperProcessor::makeBuses()
 {
-       #if ALTRA_IS_INSTRUMENT
-        return BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
-       #else
-        return BusesProperties().withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                                .withOutput ("Output", juce::AudioChannelSet::stereo(), true);
-       #endif
+    BusesProperties buses;
+
+   #if ! ALTRA_IS_INSTRUMENT
+    buses = buses.withInput ("Input", juce::AudioChannelSet::stereo(), true);
+   #endif
+    buses = buses.withInput ("Sidechain", juce::AudioChannelSet::stereo(), true);
+
+    for (int pair = 0; pair < numOutputPairs; ++pair)
+        buses = buses.withOutput ("Out " + juce::String (pair * 2 + 1) + "-" + juce::String (pair * 2 + 2),
+                                  juce::AudioChannelSet::stereo(), true);
+
+    return buses;
+}
+
+juce::VST3ClientExtensions* WrapperProcessor::getVST3ClientExtensions()
+{
+    return &vst3Extensions;
 }
 
 //==============================================================================
@@ -61,32 +109,89 @@ bool WrapperProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto& out = layouts.getMainOutputChannelSet();
 
-    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+    if (! isMonoOrStereo (out))
         return false;
 
-   #if ALTRA_IS_INSTRUMENT
-    return layouts.getMainInputChannelSet().isDisabled();
-   #else
-    return layouts.getMainInputChannelSet() == out;
-   #endif
+    for (int i = 1; i < layouts.outputBuses.size(); ++i)
+        if (const auto& set = layouts.outputBuses.getReference (i); ! set.isDisabled() && ! isMonoOrStereo (set))
+            return false;
+
+    for (int i = 0; i < layouts.inputBuses.size(); ++i)
+    {
+        const auto& set = layouts.inputBuses.getReference (i);
+
+        if (i == sidechainBus)
+        {
+            if (! set.isDisabled() && ! isMonoOrStereo (set))
+                return false;
+        }
+        else if (set != out) // the effect's main input matches its main output
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
-void WrapperProcessor::configureBuses (juce::AudioPluginInstance& instance) const
+WrapperProcessor::HostedRouting WrapperProcessor::configureBuses (juce::AudioPluginInstance& instance) const
 {
-    // Match the hosted plug-in's main buses to ours. Extra buses (sidechains, multi-outs) keep
-    // their defaults and get silence or are dropped for now.
+    // Which of the hosted plug-in's inputs is its sidechain. JUCE doesn't tell us the VST3 bus
+    // types, so go by the usual layouts: an effect's sidechain is its second input bus, and an
+    // instrument's only input bus is a sidechain.
+    HostedRouting result;
+    const auto numInputs = instance.getBusCount (true);
+
+    if (numInputs >= 2)
+        result.sidechain = 1;
+    else if (numInputs == 1 && instance.getPluginDescription().isInstrument)
+        result.sidechain = 0;
+
+   #if ! ALTRA_IS_INSTRUMENT
+    if (numInputs >= 1 && result.sidechain != 0)
+        result.mainInput = 0;
+   #endif
+
+    // Build the hosted layout one bus at a time, keeping each change only if the plug-in
+    // accepts it, so one bus it refuses doesn't cost the others.
     auto layout = instance.getBusesLayout();
 
-    if (! layout.inputBuses.isEmpty() && getBusCount (true) > 0)
-        layout.inputBuses.getReference (0) = getChannelLayoutOfBus (true, 0);
+    const auto tryBus = [&] (bool isInput, int bus, const juce::AudioChannelSet& set)
+    {
+        if (bus < 0 || bus >= layout.getBuses (isInput).size() || set.isDisabled())
+            return false;
 
-    if (! layout.outputBuses.isEmpty() && getBusCount (false) > 0)
-        layout.outputBuses.getReference (0) = getChannelLayoutOfBus (false, 0);
+        auto candidate = layout;
+        candidate.getChannelSet (isInput, bus) = set;
+
+        if (! instance.checkBusesLayoutSupported (candidate))
+            return false;
+
+        layout = candidate;
+        return true;
+    };
+
+    const auto& ourMain = getChannelLayoutOfBus (false, 0);
+
+    tryBus (false, 0, ourMain);
+    tryBus (true, result.mainInput, ourMain);
+
+    // Sidechains and extra outputs: stereo if the plug-in takes it, else its own default.
+    if (result.sidechain >= 0 && ! tryBus (true, result.sidechain, juce::AudioChannelSet::stereo()))
+        tryBus (true, result.sidechain, instance.getBus (true, result.sidechain)->getDefaultLayout());
+
+    const auto numOutputs = std::min (instance.getBusCount (false), numOutputPairs);
+
+    for (int bus = 1; bus < numOutputs; ++bus)
+        if (! tryBus (false, bus, juce::AudioChannelSet::stereo()))
+            tryBus (false, bus, instance.getBus (false, bus)->getDefaultLayout());
 
     if (! instance.setBusesLayout (layout))
     {
         DBG ("Hosted plug-in refused our bus layout; using its default layout.");
     }
+
+    return result;
 }
 
 void WrapperProcessor::prepareHosted (juce::AudioPluginInstance& instance, double sampleRate, int maxBlockSize)
@@ -139,17 +244,19 @@ void WrapperProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const juce::ScopedTryLock tl (audioLock);
 
     const auto numSamples = buffer.getNumSamples();
-    const auto ourOuts = getTotalNumOutputChannels();
 
     if (! tl.isLocked() || hosted == nullptr || ! prepared)
     {
         // The plug-in is being swapped (silence for a block), or nothing is loaded
-        // (effects pass audio through, instruments are silent).
+        // (effects pass their main input through, instruments are silent).
        #if ALTRA_IS_INSTRUMENT
         buffer.clear();
        #else
         if (! tl.isLocked())
             buffer.clear();
+        else // the main input is already in the main output's channels; silence the rest
+            for (int ch = getChannelLayoutOfBus (false, 0).size(); ch < getTotalNumOutputChannels(); ++ch)
+                buffer.clear (ch, 0, numSamples);
        #endif
         midi.clear();
         midiPublisher.publish (midi, numSamples);
@@ -168,21 +275,36 @@ void WrapperProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     juce::AudioBuffer<float> work (scratch.getArrayOfWritePointers(), innerChannels, numSamples);
     work.clear();
 
-    for (int ch = 0; ch < std::min (innerIns, getTotalNumInputChannels()); ++ch)
-        work.copyFrom (ch, 0, buffer, ch, 0, numSamples);
+    // Inputs first: our input and output channels share `buffer`.
+    const auto routeInput = [&] (int ourBus, int hostedBus)
+    {
+        if (ourBus < getBusCount (true) && hostedBus >= 0 && hostedBus < plugin.getBusCount (true))
+        {
+            auto dest = plugin.getBusBuffer (work, true, hostedBus);
+            copyBus (getBusBuffer (buffer, true, ourBus), dest);
+        }
+    };
+
+   #if ! ALTRA_IS_INSTRUMENT
+    routeInput (0, routing.mainInput);
+   #endif
+    routeInput (sidechainBus, routing.sidechain);
 
     plugin.setPlayHead (getPlayHead());
     plugin.processBlock (work, midi);
     midiPublisher.publish (midi, numSamples); // midi now holds the plug-in's output
 
-    for (int ch = 0; ch < ourOuts; ++ch)
+    // Output bus n of the plug-in goes to our output bus n; ours without a match are silent.
+    const auto hostedOutputBuses = plugin.getBusCount (false);
+
+    for (int bus = 0; bus < getBusCount (false); ++bus)
     {
-        if (ch < innerOuts)
-            buffer.copyFrom (ch, 0, work, ch, 0, numSamples);
-        else if (innerOuts == 1)
-            buffer.copyFrom (ch, 0, work, 0, 0, numSamples); // mono plug-in on a stereo track
+        auto dest = getBusBuffer (buffer, false, bus);
+
+        if (bus < hostedOutputBuses)
+            copyBus (plugin.getBusBuffer (work, false, bus), dest);
         else
-            buffer.clear (ch, 0, numSamples);
+            dest.clear();
     }
 }
 
@@ -226,7 +348,7 @@ juce::String WrapperProcessor::loadPlugin (const juce::PluginDescription& descri
     if (instance == nullptr)
         return error.isNotEmpty() ? error : "Couldn't load " + description.name;
 
-    configureBuses (*instance);
+    const auto newRouting = configureBuses (*instance);
 
     if (! stateToRestore.isEmpty())
         instance->setStateInformation (stateToRestore.getData(), (int) stateToRestore.getSize());
@@ -248,6 +370,7 @@ juce::String WrapperProcessor::loadPlugin (const juce::PluginDescription& descri
             prepareHosted (*instance, currentSampleRate, currentBlockSize);
 
         old = std::exchange (hosted, std::move (instance));
+        routing = newRouting;
         missingPluginState.reset();
     }
 
@@ -280,6 +403,7 @@ void WrapperProcessor::unloadPlugin()
         const juce::ScopedLock sl1 (stateLock);
         const juce::ScopedLock sl2 (audioLock);
         old = std::move (hosted);
+        routing = {};
         missingPluginState.reset();
     }
 

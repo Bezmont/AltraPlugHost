@@ -113,8 +113,9 @@ parameters are automatable.
 ## Known limitations
 
 - Windows only for now. A Mac version would need Mac-specific window code and a Mac to test on.
-- Only the hosted plug-in's main stereo input and output are connected: no sidechain or
-  multi-output yet.
+- Up to 16 stereo outputs (32 channels) and one stereo sidechain input are passed through. A
+  hosted plug-in's output buses beyond the 16th are dropped. AltraPlugHost guesses which input is
+  the hosted plug-in's sidechain: an effect's second input bus, or an instrument's only one.
 - Automation slots are assigned in the hosted plug-in's parameter order, and aren't remapped when
   you switch plug-ins: existing automation lanes then control whatever the new plug-in has in
   those slots. Plug-ins with more than 4096 automatable parameters get only the first 4096.

@@ -42,7 +42,13 @@ and the core architecture: the hosted editor lives in a top-level window owned b
   The lifecycle log (`Diagnostics.*`) stays as a diagnostic.
 - Next for the real implementation: fix the `kIoChanged` re-prepare race and minimise behaviour
   (both in DESIGN.md), then: pre-build the editor on load
-  (option), "show editor" parameter, sidechain/multi-bus.
+  (option), "show editor" parameter.
+- 16 stereo output buses and a stereo sidechain input on both variants, mapped onto the hosted
+  plug-in's buses. Outputs work in Live (2026-12-13); sidechain not yet tested. See "Buses" in
+  DESIGN.md.
+- Open: on a multi-monitor system with mixed DPI, the window moves on show/hide and collapsed
+  bars land partly off screen. `NativeWindowHelpers` has no DPI handling. Investigate on that
+  system.
 - Works in Live (2026-11-20): parameter bank, 4096 automation slots (`ALTRA_PARAMETER_SLOTS`; don't lower it, saved lanes would break) mapped onto the hosted
   plugin's parameters (record, playback, Configure, names). See "Parameter bank" in DESIGN.md.
 - GitHub repo `Bezmont/AltraPlugHost` (`origin`), pushed 2026-11-21 to become public, under AGPLv3 (JUCE's

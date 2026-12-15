@@ -38,6 +38,7 @@ public:
     void releaseResources() override;
     void reset() override;
     bool isBusesLayoutSupported (const BusesLayout&) const override;
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
 
@@ -130,8 +131,15 @@ private:
     void handleAsyncUpdate() override;
     void timerCallback() override;   // keeps our names on the MIDI bus current
 
+    /** Which of the hosted plug-in's input buses get our main input and our sidechain
+        (-1: none). Its output buses map one to one onto ours. */
+    struct HostedRouting
+    {
+        int mainInput = -1, sidechain = -1;
+    };
+
     static BusesProperties makeBuses();
-    void configureBuses (juce::AudioPluginInstance&) const;
+    HostedRouting configureBuses (juce::AudioPluginInstance&) const;
     void prepareHosted (juce::AudioPluginInstance&, double sampleRate, int maxBlockSize);
     void destroyHostedEditor();
     void ensureParkingWindow();
@@ -145,6 +153,7 @@ private:
     juce::String busTrackName, busPluginName; // what the bus shows, to update only on change
 
     std::unique_ptr<juce::AudioPluginInstance> hosted;
+    HostedRouting routing; // for `hosted`, guarded like it
     juce::CriticalSection audioLock, stateLock;
     juce::AudioBuffer<float> scratch;
 
@@ -168,6 +177,14 @@ private:
 
     // If the saved plug-in can't be loaded, keep its state so saving the Set doesn't lose it.
     std::unique_ptr<juce::XmlElement> missingPluginState;
+
+    // Marks the Instrument variant's only input bus (the sidechain) as aux rather than main.
+    struct VST3Extensions final : juce::VST3ClientExtensions
+    {
+        bool getPluginHasMainInput() const override { return ! ALTRA_IS_INSTRUMENT; }
+    };
+
+    VST3Extensions vst3Extensions;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WrapperProcessor)
 };
